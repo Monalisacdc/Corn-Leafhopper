@@ -1,0 +1,676 @@
+---
+title: "Corn Leafhopper Monitoring Report"
+execute:
+  echo: false
+  warning: false
+  message: false
+format:
+  html:
+    theme: cosmo
+    toc: false
+    page-layout: full
+    self-contained: false
+---
+
+```{r}
+library(dplyr)
+library(readxl)
+library(sf)
+library(leaflet)
+library(ggplot2)
+library(plotly)
+library(DT)
+
+source("monitoring_functions.R")
+
+```
+
+```{r}
+# 1. Read data
+monitoring <- read_xlsx("monitoring.xlsx")
+counties_sf <- st_read("kansas_counties.geojson", quiet = TRUE)
+monitoring$lon <- as.numeric(gsub(",", ".", monitoring$lon))
+monitoring$lat <- as.numeric(gsub(",", ".", monitoring$lat))
+# 2. Find latest week
+weeks <- sort(unique(stats::na.omit(monitoring$week)), decreasing = TRUE)
+current_week <- weeks[1]
+
+current_data <- monitoring |>
+  dplyr::filter(as.Date(week) == as.Date(current_week))
+
+# 3. Create derived objects
+current_points <- make_points_sf(current_data)
+
+current_county_summary <- summarize_by_county(current_data)
+current_counties <- join_counties(counties_sf, current_county_summary)
+
+weekly_series <- summarize_by_week(monitoring)
+
+# 4. Current-week totals
+total_traps <- nrow(current_data)
+total_insects <- sum(current_data$n_insects, na.rm = TRUE)
+total_positive <- sum(current_data$n_positive, na.rm = TRUE)
+
+# 5. Last-week analytics for KPI badges
+if(length(weeks) > 1) {
+  last_week <- weeks[2]
+  last_data <- monitoring |> dplyr::filter(as.Date(week) == as.Date(last_week))
+  lw_traps <- nrow(last_data)
+  lw_insects <- sum(last_data$n_insects, na.rm = TRUE)
+  lw_positive <- sum(last_data$n_positive, na.rm = TRUE)
+} else {
+  lw_traps <- NA; lw_insects <- NA; lw_positive <- NA
+}
+
+make_badge <- function(current, last, type = "neutral") {
+  if (is.na(last)) return("")
+  diff <- current - last
+  if (diff == 0) {
+    return('<br><span style="display:inline-block; font-size:0.85rem; padding: 4px 10px; background: rgba(255,255,255,0.2); border-radius: 12px; margin-top: 12px; font-weight: 500;">➖ No change</span>')
+  }
+  icon <- ifelse(diff > 0, '<i class="fa-solid fa-arrow-trend-up"></i>', '<i class="fa-solid fa-arrow-trend-down"></i>')
+  sign <- ifelse(diff > 0, "+", "")
+  return(sprintf('<br><span style="display:inline-block; font-size:0.85rem; padding: 4px 10px; background: rgba(255,255,255,0.2); border-radius: 12px; margin-top: 12px; font-weight: 500;">%s %s%s vs last week</span>', icon, sign, diff))
+}
+
+badge_traps <- make_badge(total_traps, lw_traps)
+badge_insects <- make_badge(total_insects, lw_insects, "negative")
+badge_positive <- make_badge(total_positive, lw_positive, "negative")
+```
+
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<style>
+/* Stunning, Professional CSS */
+@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700;800&family=Inter:wght@400;500;600&display=swap');
+
+body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: #f8fafc;
+  color: #334155;
+  margin: 0;
+}
+#title-block-header, .quarto-title-block, .title {
+  display: none !important;
+}
+.hero-header {
+  position: relative;
+  width: 100vw;
+  margin-left: calc(-50vw + 50%);
+  margin-right: calc(-50vw + 50%);
+  height: 400px;
+  background-image: url('cslh.jpg');
+  background-size: cover;
+  background-position: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: -16px;
+  margin-bottom: 32px;
+}
+.hero-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(135deg, rgba(81, 40, 136, 0.85) 0%, rgba(30, 15, 50, 0.7) 100%);
+}
+.hero-content {
+  position: relative;
+  z-index: 10;
+  text-align: center;
+  color: white;
+  padding: 0 20px;
+}
+.hero-title {
+  font-family: 'Outfit', sans-serif;
+  font-size: 4rem;
+  font-weight: 800;
+  margin: 0;
+  text-shadow: 0 4px 30px rgba(0,0,0,0.6);
+  letter-spacing: -1.5px;
+}
+.hero-subtitle {
+  font-family: 'Inter', sans-serif;
+  font-size: 1.5rem;
+  font-weight: 500;
+  margin-top: 16px;
+  color: #ffca28;
+  text-transform: uppercase;
+  letter-spacing: 4px;
+}
+@media (max-width: 1000px) {
+  .hero-title { font-size: 2.8rem; }
+  .hero-subtitle { font-size: 1.1rem; }
+  .hero-header { height: 280px; }
+}
+h1, h2, h3, h4, .outfit-font {
+  font-family: 'Outfit', sans-serif;
+}
+.page-wrap {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  gap: 32px;
+  max-width: 1450px;
+  margin: 0 auto;
+  padding: 32px 24px;
+}
+.side-menu {
+  position: sticky;
+  top: 32px;
+  background: rgba(255, 255, 255, 0.8);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(226, 232, 240, 0.8);
+  border-radius: 20px;
+  padding: 28px;
+  box-shadow: 0 10px 40px -10px rgba(0, 0, 0, 0.08);
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
+}
+.side-menu h3 {
+  margin-top: 0;
+  margin-bottom: 20px;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: #0f172a;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.side-menu ul {
+  list-style: none;
+  padding-left: 0;
+  margin-bottom: 0;
+}
+.side-menu li {
+  margin-bottom: 12px;
+}
+.side-menu a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  text-decoration: none;
+  color: #64748b;
+  font-weight: 500;
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  background-color: transparent;
+  border: 1px solid transparent;
+}
+.side-menu a:hover {
+  background-color: #ffffff;
+  color: #0f172a;
+  border-color: #e2e8f0;
+  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+  transform: translateX(4px);
+}
+.main-content {
+  min-width: 0;
+}
+.current-week-header {
+  font-family: 'Outfit', sans-serif;
+  font-size: 2.2rem;
+  font-weight: 800;
+  margin-bottom: 32px;
+  color: #0f172a;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.metric-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 24px;
+  margin-bottom: 40px;
+}
+.metric-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 24px;
+  padding: 28px;
+  color: white;
+  box-shadow: 0 15px 35px -5px rgba(0,0,0,0.15);
+  transition: transform 0.3s ease, box-shadow 0.3s ease;
+}
+.metric-card:hover {
+  transform: translateY(-6px);
+  box-shadow: 0 20px 40px -5px rgba(0,0,0,0.2);
+}
+.metric-card::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 150px;
+  height: 150px;
+  background: linear-gradient(135deg, rgba(255,255,255,0.3) 0%, rgba(255,255,255,0) 100%);
+  border-radius: 50%;
+  transform: translate(30%, -30%);
+}
+.metric-v-teal {
+  background: linear-gradient(135deg, #21918c, #35b779);
+}
+.metric-v-yellow {
+  background: linear-gradient(135deg, #c2bc16, #fde725);
+  color: #3e2723;
+}
+.metric-v-purple {
+  background: linear-gradient(135deg, #440154, #482475);
+}
+.metric-title {
+  font-family: 'Inter', sans-serif;
+  font-size: 1.05rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  opacity: 0.9;
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.metric-value {
+  font-family: 'Outfit', sans-serif;
+  font-size: 3.5rem;
+  font-weight: 800;
+  line-height: 1;
+}
+.section-box {
+  background: white;
+  border: 1px solid #f1f5f9;
+  border-radius: 24px;
+  padding: 32px;
+  margin-bottom: 32px;
+  box-shadow: 0 10px 40px -10px rgba(0,0,0,0.05);
+}
+.section-box h2 {
+  font-size: 1.5rem;
+  color: #1e293b;
+  margin-bottom: 24px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.history-block {
+  background: white;
+  border: 1px solid #f1f5f9;
+  border-radius: 24px;
+  padding: 32px;
+  margin-bottom: 32px;
+  box-shadow: 0 10px 40px -10px rgba(0,0,0,0.05);
+  border-left: 8px solid #94a3b8;
+  transition: all 0.3s;
+}
+.history-block:hover {
+  border-left-color: #512888;
+}
+.history-block h2 {
+  color: #0f172a;
+  margin-bottom: 16px;
+  font-size: 1.8rem;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.history-block h3 {
+  font-family: 'Inter', sans-serif;
+  font-size: 1.15rem;
+  margin-top: 24px;
+  color: #475569;
+  font-weight: 600;
+}
+.history-summary-p {
+  background: #f8fafc;
+  padding: 16px 20px;
+  border-radius: 12px;
+  display: inline-flex;
+  gap: 24px;
+  flex-wrap: wrap;
+  border: 1px solid #e2e8f0;
+}
+.history-summary-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #334155;
+}
+.table-responsive {
+  overflow-x: auto;
+  border-radius: 16px;
+  border: 1px solid #e2e8f0;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.95rem;
+  background: white;
+}
+th, td {
+  padding: 16px 20px;
+  text-align: left;
+  border-bottom: 1px solid #e2e8f0;
+}
+th {
+  background-color: #f8fafc;
+  font-weight: 700;
+  color: #475569;
+  text-transform: uppercase;
+  font-size: 0.85rem;
+  letter-spacing: 0.5px;
+}
+tr:last-child td {
+  border-bottom: none;
+}
+tr:hover td {
+  background-color: #f1f5f9;
+}
+@media (max-width: 1000px) {
+  .page-wrap {
+    grid-template-columns: 1fr;
+  }
+  .side-menu {
+    position: relative;
+    top: 0;
+    max-height: none;
+  }
+}
+.side-menu a.active-side-nav {
+  background-color: #512888;
+  color: white !important;
+  border-color: #512888;
+  box-shadow: 0 4px 10px rgba(81, 40, 136, 0.3);
+  transform: translateX(6px);
+}
+.side-menu a.active-side-nav i {
+  color: white !important;
+}
+/* ----- LOCK SCREEN CSS ----- */
+#lock-screen {
+  position: fixed;
+  top: 0; left: 0; width: 100vw; height: 100vh;
+  background: linear-gradient(135deg, #0f172a, #1e1b4b);
+  z-index: 999999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: white;
+  font-family: 'Inter', sans-serif;
+}
+.lock-box {
+  background: rgba(255,255,255,0.05);
+  padding: 40px 50px;
+  border-radius: 24px;
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(255,255,255,0.1);
+  text-align: center;
+  box-shadow: 0 25px 50px -12px rgba(0,0,0,0.5);
+}
+.lock-input {
+  padding: 14px 20px;
+  border-radius: 12px;
+  border: 1px solid rgba(255,255,255,0.2);
+  background: rgba(0,0,0,0.2);
+  color: white;
+  margin-top: 24px;
+  font-size: 1rem;
+  width: 250px;
+  outline: none;
+  transition: all 0.3s;
+}
+.lock-input:focus {
+  border-color: #a855f7;
+  box-shadow: 0 0 0 3px rgba(168,85,247,0.2);
+}
+.lock-btn {
+  padding: 14px 24px;
+  border-radius: 12px;
+  border: none;
+  background: #9333ea;
+  color: white;
+  font-weight: 700;
+  cursor: pointer;
+  margin-top: 16px;
+  width: 250px;
+  transition: all 0.3s;
+}
+.lock-btn:hover { background: #a855f7; transform: translateY(-2px); }
+.mask-hidden { display: none !important; }
+</style>
+
+<div id="lock-screen">
+<div class="lock-box">
+<i class="fa-solid fa-shield-halved" style="font-size: 3.5rem; color: #a855f7; margin-bottom: 20px;"></i>
+<h2 style="margin: 0; font-family: 'Outfit'; font-size: 2rem;">Authorized Personnel</h2>
+<p style="color: #94a3b8; font-size: 0.95rem; margin-top: 8px;">Please enter the universal access key to view this report.</p>
+<input type="password" id="accessKey" class="lock-input" placeholder="Password...">
+<br>
+<button onclick="checkAccess()" class="lock-btn">Access Dashboard</button>
+<p id="lockError" style="color: #ef4444; font-size: 0.85rem; margin-top: 16px; display: none; font-weight: 500;">Access Denied. Incorrect Password.</p>
+</div>
+</div>
+
+<script>
+document.addEventListener("DOMContentLoaded", function() {
+  // Prevent scrolling while locked
+  document.body.style.overflow = 'hidden';
+});
+
+function checkAccess() {
+  const pwd = document.getElementById('accessKey').value;
+  // A senha atual programada é KSU2024
+  if(pwd === "KSU2024") { 
+    // Delete the overlay naturally
+    document.getElementById('lock-screen').remove();
+    // Restore page scroll
+    document.body.style.overflow = 'auto';
+  } else {
+    const errorMsg = document.getElementById('lockError');
+    errorMsg.style.display = 'block';
+    // Shake animation effect for wrong password
+    const box = document.querySelector('.lock-box');
+    box.style.transform = 'translateX(10px)';
+    setTimeout(() => box.style.transform = 'translateX(-10px)', 100);
+    setTimeout(() => box.style.transform = 'translateX(10px)', 200);
+    setTimeout(() => box.style.transform = 'translateX(0)', 300);
+  }
+}
+</script>
+
+<div class="hero-header">
+<div class="hero-overlay"></div>
+<div class="hero-content">
+<h1 class="hero-title" style="color: white; line-height: 1.1;">Corn Leafhopper<span style="display: block; font-size: 2.2rem; font-weight: 500; margin-top: 12px; font-family: 'Inter', sans-serif; color: rgba(255, 255, 255, 0.9);">Monitoring Report</span></h1>
+<p style="font-family: 'Inter', sans-serif; font-size: 0.85rem; font-weight: 300; color: rgba(255, 255, 255, 0.6); margin-top: 16px; letter-spacing: 1px; text-transform: uppercase;">Created & Maintained by <strong style="color: rgba(255, 202, 40, 0.9); font-weight: 500;">Monalisa De Col</strong></p>
+</div>
+</div>
+
+<div class="page-wrap">
+
+<div class="side-menu">
+```{r results="asis"}
+cat("<h3><i class='fa-solid fa-list-ul' style='color: #512888;'></i> Previous Reports</h3>\n")
+cat("<ul>\n")
+for (i in seq_along(weeks)) {
+  wk <- weeks[i]
+  cat(sprintf('<li><a href="#week-%s"><i class="fa-regular fa-calendar" style="color: #94a3b8;"></i> %s</a></li>\n', as.character(as.Date(wk)), format(as.Date(wk), "%d/%m/%Y")))
+}
+cat("</ul>\n")
+```
+</div>
+
+<div class="main-content">
+
+```{r results="asis"}
+cat(sprintf('<div class="current-week-header"><i class="fa-solid fa-calendar-week" style="color: #512888;"></i> Current Week: %s</div>\n', format(as.Date(current_week), "%d/%m/%Y")))
+
+cat('<div class="metric-row">\n')
+cat(sprintf('<div class="metric-card metric-v-teal"><div class="metric-title"><i class="fa-solid fa-map-location-dot"></i> Traps Surveyed</div><div class="metric-value">%s%s</div></div>\n', total_traps, badge_traps))
+cat(sprintf('<div class="metric-card metric-v-yellow"><div class="metric-title"><i class="fa-solid fa-bug"></i> Insects (This Week)</div><div class="metric-value">%s%s</div></div>\n', total_insects, badge_insects))
+cat(sprintf('<div class="metric-card metric-v-purple"><div class="metric-title"><i class="fa-solid fa-triangle-exclamation"></i> Positive (This Week)</div><div class="metric-value">%s%s</div></div>\n', total_positive, badge_positive))
+cat('</div>\n')
+```
+
+<div class="section-box">
+<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+<h2 style="margin: 0;"><i class="fa-solid fa-map" style="color: #64748b;"></i> Trap Map (Current Week)</h2>
+<button onclick="downloadMap('map-trap', 'Trap_Map')" style="background: white; border: 1px solid #cbd5e1; padding: 6px 16px; border-radius: 99px; font-weight: 600; color: #475569; position: relative; z-index: 1000; cursor: pointer; transition: all 0.2s;"><i class="fa-solid fa-download"></i> Download Map</button>
+</div>
+<div id="map-trap">
+```{r}
+trap_map(current_points)
+```
+</div>
+</div>
+
+<div class="section-box">
+<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+<h2 style="margin: 0;"><i class="fa-solid fa-bugs" style="color: #64748b;"></i> Insects by County</h2>
+<button onclick="downloadMap('map-insects', 'Insects_Map')" style="background: white; border: 1px solid #cbd5e1; padding: 6px 16px; border-radius: 99px; font-weight: 600; color: #475569; position: relative; z-index: 1000; cursor: pointer; transition: all 0.2s;"><i class="fa-solid fa-download"></i> Download Map</button>
+</div>
+<div id="map-insects">
+```{r}
+insect_map(current_counties)
+```
+</div>
+</div>
+
+<div class="section-box">
+<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+<h2 style="margin: 0;"><i class="fa-solid fa-disease" style="color: #64748b;"></i> Phytoplasma-positive by County</h2>
+<button onclick="downloadMap('map-positive', 'Phytoplasma_Map')" style="background: white; border: 1px solid #cbd5e1; padding: 6px 16px; border-radius: 99px; font-weight: 600; color: #475569; position: relative; z-index: 1000; cursor: pointer; transition: all 0.2s;"><i class="fa-solid fa-download"></i> Download Map</button>
+</div>
+<div id="map-positive">
+```{r}
+positive_map(current_counties)
+```
+</div>
+</div>
+
+<div class="section-box">
+<h2><i class="fa-solid fa-chart-line" style="color: #64748b;"></i> Weekly Trends: Insects Collected</h2>
+```{r}
+ggplotly(insect_trend_plot(weekly_series), tooltip = "text")
+```
+</div>
+
+<div class="section-box">
+<h2><i class="fa-solid fa-chart-area" style="color: #64748b;"></i> Weekly Trends: Phytoplasma-positive Samples</h2>
+```{r}
+ggplotly(positive_trend_plot(weekly_series), tooltip = "text")
+```
+</div>
+
+<div>
+<h1 class="outfit-font" style="margin-top: 60px; margin-bottom: 32px; display: flex; align-items: center; gap: 16px; font-weight: 800; font-size: 2.2rem;"><i class="fa-solid fa-clock-rotate-left" style="color: #512888;"></i> Weekly History</h1>
+```{r}
+htmltools::browsable(
+  htmltools::tagList(
+    lapply(seq_along(weeks), function(i) {
+      wk <- weeks[i]
+      wk_data <- monitoring |> dplyr::filter(as.Date(week) == as.Date(wk))
+      wk_total_traps <- nrow(wk_data)
+      wk_total_insects <- sum(wk_data$n_insects, na.rm = TRUE)
+      wk_total_positive <- sum(wk_data$n_positive, na.rm = TRUE)
+
+      head_html <- htmltools::HTML(sprintf('
+      <div class="history-block" id="week-%s">
+        <h2><i class="fa-regular fa-calendar-check" style="color: #94a3b8;"></i> %s</h2>
+        <h3>Summary</h3>
+        <div class="history-summary-p">
+          <div class="history-summary-item"><i class="fa-solid fa-map-location-dot" style="color: #059669;"></i> Traps: <b>%s</b></div>
+          <div class="history-summary-item"><i class="fa-solid fa-bug" style="color: #2563eb;"></i> Insects collected: <b>%s</b></div>
+          <div class="history-summary-item"><i class="fa-solid fa-triangle-exclamation" style="color: #dc2626;"></i> Phytoplasma-positive: <b>%s</b></div>
+        </div>
+        <h3>Monitoring table</h3>
+        <div class="table-responsive" style="margin-top: 16px;">',
+        as.character(as.Date(wk)), format(as.Date(wk), "%d/%m/%Y"),
+        wk_total_traps, wk_total_insects, wk_total_positive))
+
+      cols_to_select <- intersect(c("City", "city", "county", "n_insects", "n_positive"), names(wk_data))
+      wk_table <- wk_data |> dplyr::select(dplyr::all_of(cols_to_select))
+      formatted_cols <- tools::toTitleCase(gsub("_", " ", cols_to_select))
+
+      dt <- DT::datatable(
+        wk_table,
+        rownames = FALSE,
+        colnames = formatted_cols,
+        class = 'cell-border stripe hover',
+        extensions = 'Buttons',
+        options = list(
+          dom = 'Bfrtip',
+          buttons = c('excel', 'csv'),
+          pageLength = 10,
+          scrollX = TRUE
+        )
+      )
+
+      tail_html <- htmltools::HTML('</div></div>')
+
+      htmltools::tagList(head_html, dt, tail_html)
+    })
+  )
+)
+```
+</div>
+
+<div class="footer-signature" style="margin-top: 80px; padding: 40px 24px; text-align: center; border-top: 1px solid #e2e8f0; color: #64748b; font-family: 'Inter', sans-serif;">
+  <p style="margin: 0; font-size: 1rem;">
+    Dashboard Developed & Maintained by <br>
+    <span style="font-family: 'Outfit', sans-serif; font-size: 1.5rem; font-weight: 800; color: #512888; display: inline-block; margin-top: 8px;">Monalisa De Col</span>
+  </p>
+  <p style="margin-top: 6px; font-size: 0.9rem; letter-spacing: 0.5px; text-transform: uppercase; font-weight: 500;">Kansas State University</p>
+</div>
+
+</div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script>
+function downloadMap(containerId, filename) {
+  const container = document.getElementById(containerId);
+  const btn = event.currentTarget;
+  const originalHtml = btn.innerHTML;
+  btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Downloading...';
+  
+  setTimeout(() => {
+    html2canvas(container, {
+      useCORS: true,
+      allowTaint: false,
+      logging: false,
+      backgroundColor: "#ffffff"
+    }).then(canvas => {
+      let link = document.createElement('a');
+      link.download = filename + '.png';
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+      btn.innerHTML = originalHtml;
+    }).catch(err => {
+      console.error(err);
+      alert("Could not download the map.");
+      btn.innerHTML = originalHtml;
+    });
+  }, 300);
+}
+
+document.addEventListener("DOMContentLoaded", function() {
+  const observer = new IntersectionObserver((entries) => {
+    entries.forEach(entry => {
+      if(entry.isIntersecting) {
+        const id = entry.target.getAttribute('id');
+        document.querySelectorAll('.side-menu a').forEach(a => {
+          a.classList.remove('active-side-nav');
+          if(a.getAttribute('href') === '#' + id) {
+            a.classList.add('active-side-nav');
+          }
+        });
+      }
+    });
+  }, { threshold: 0.1 });
+
+  document.querySelectorAll('.history-block').forEach(block => {
+    observer.observe(block);
+  });
+});
+</script>

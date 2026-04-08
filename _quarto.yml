@@ -1,0 +1,20 @@
+project:
+  type: website
+
+website:
+  title: "Leafhopper Monitoring"
+  navbar:
+    left:
+      - href: index.qmd
+        text: "Home"
+    right:
+      - icon: linkedin
+        href: "https://www.linkedin.com/in/monalisa-de-c%C3%B3l-62a6b31b8/?skipRedirect=true"
+        text: " Connect"
+
+format:
+  html:
+    theme: cosmo
+    toc: true
+    page-layout: full
+    self-contained: true
